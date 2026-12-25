@@ -1,7 +1,24 @@
 import * as T from "three";
 import {RoundedBoxGeometry} from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
-// Units are squares. Camera and the accessible grid use the same projection.
+// World units use the width of a tile. One camera projects the entire board.
+const PITCH=1.26,HEIGHT=.985,D=29;
+const radians=deg=>deg*Math.PI/180;
+export function view(angle,azimuth){
+  const a=radians(angle),b=radians(azimuth),cs=Math.cos(a),sn=Math.sin(a),c=Math.cos(b),s=Math.sin(b);
+  let left=Infinity,right=-Infinity,top=-Infinity,bottom=Infinity;
+  function include(x,y,z){
+    const v=y*c-x*s,k=D/(D+v*sn-z*cs);
+    const X=(x*c+y*s)*k,Y=(cs*v+sn*z)*k;
+    left=Math.min(left,X);right=Math.max(right,X);
+    bottom=Math.min(bottom,Y);top=Math.max(top,Y);
+  }
+  for(const r of [1,-1])for(const t of [-1,1]){
+    for(const z of [-.38,0])include(r*3.66,t*4.16*PITCH,z);
+    for(const h of [0,HEIGHT+.19])include(r*3.34,t*(3.5*PITCH+.12),h);
+  }
+  return {angle,azimuth,pitch:PITCH,distance:D,cx:(left+right)/2,cy:(bottom+top)/2,w:right-left+.11,h:top-bottom+.14};
+}
 // Artwork in fixed coordinates. The small signs never use a platform font.
 // Digits have a 70 x 100 em, the Roman capitals a 100 x 100 em.
 const engraving={
@@ -32,21 +49,21 @@ function faceArt(g,o,white){
  const ink=white?'#171710':'#fffcf1',rim=white?'#8c6933':'#e1be79';
  // The plaque runs from 0 to 256. The cradled bottom corners stay clear.
  const type=o.kind,arch=type==='arch',unknown=type==='hidden'&&!o.letter;
- mark(g,o.letter||'?',128,unknown?124:75,arch?106:116,unknown?134:108,ink);
+ mark(g,o.letter||'?',128,unknown?127:78,arch?123:144,unknown?155:131,ink);
  if(unknown)return;
  g.beginPath();g.lineWidth=16;g.strokeStyle=g.fillStyle=ink;
  if(type==='angel'||arch){
-  g.ellipse(128,188,60,28,0,0,2*Math.PI);g.stroke();
+  g.ellipse(128,197,68,32,0,0,2*Math.PI);g.stroke();
   if(arch){
-   g.beginPath();g.ellipse(128,188,30,11,0,0,2*Math.PI);g.lineWidth=10;g.stroke();
+   g.beginPath();g.ellipse(128,195,33,12,0,0,2*Math.PI);g.lineWidth=10;g.stroke();
    for(const sign of [1,-1]){
-    g.save();g.translate(128,188);g.scale(sign,1);
+    g.save();g.translate(128,195);g.scale(sign,1);
     g.beginPath();g.moveTo(63,-12);g.lineTo(112,-33);g.lineTo(99,9);g.lineTo(65,15);g.fill();
-    g.fillStyle=rim;g.fillRect(90,-160,15,115);g.restore();
+    g.fillStyle=rim;g.fillRect(89,-174,15,132);g.restore();
    }
   }
  }else if(type==='devil'){
-  g.moveTo(49,153);g.lineTo(128,192);g.lineTo(207,153);
+  g.moveTo(40,154);g.lineTo(128,192);g.lineTo(216,154);
   g.lineTo(173,213);g.lineTo(128,232);g.lineTo(83,213);g.closePath();g.fill();
  }else mark(g,'?',128,190,70,74,ink);
 }
@@ -60,18 +77,27 @@ function numberArt(g,n,white){
 export function makeTable(canvas,marble,fail){
  const renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:true,powerPreference:'low-power',preserveDrawingBuffer:false});
  renderer.setClearColor(0,0);
- const scene=new T.Scene(),camera=new T.PerspectiveCamera(10,1,30,60);
+ const scene=new T.Scene(),camera=new T.PerspectiveCamera(20,1,5,55);
+ camera.up.set(0,0,1);
+ // The board lies on XY. The polished playing surface is the z=0 plane.
+ const board=new T.Group();scene.add(board);board.scale.y=PITCH;board.position.z=-.019;
+ renderer.shadowMap.enabled=true;
+ renderer.shadowMap.type=T.PCFSoftShadowMap;
  const mesh=(geo,mat,parent,x=0,y=0,z=0)=>{
    const m=new T.Mesh(geo,mat);m.position.set(x,y,z);parent.add(m);return m;
  };
  const phong=(color,specular=0x363636,shininess=35)=>new T.MeshPhongMaterial({color,specular,shininess});
  scene.add(new T.HemisphereLight(0xfffcf6,0xb1b0a9,1.69));
- function light(color,power,x,y,z){const l=new T.DirectionalLight(color,power);l.position.set(x,y,z);scene.add(l)}
- light(0xfff9ef,1.75,-5,-3,8);light(0xe0eaff,1.04,4,6,4);light(0xfff9ee,.45,4,-5,2);
+ function light(color,power,x,y,z){const l=new T.DirectionalLight(color,power);l.position.set(x,y,z);scene.add(l);return l}
+ const sun=light(0xfff9ef,1.75,-4.5,-3,8);
+ sun.castShadow=true;
+ Object.assign(sun.shadow.camera,{left:-6.5,right:6.5,top:6.5,bottom:-6.5,near:1,far:21});
+ sun.shadow.mapSize.set(1024,1024);sun.shadow.bias=-.0003;sun.shadow.normalBias=.009;
+ light(0xe0eaff,1.04,4,6,4);light(0xfff9ee,.45,4,-5,2);
  const gold=phong(0xc6a05b,0xffefc0,18),bronze=phong(0x8a673e,0xeaca92,26),frame=phong(0x242922,0x666967);
  const round=(w,h,d,r)=>new RoundedBoxGeometry(w,h,d,2,r);
  for(const [size,d,z,mat] of [[.29,.16,-.215,frame],[.295,.033,-.145,gold],[.31,.13,-.075,frame],[.245,.02,-.009,bronze],[.21,.02,-.003,frame],[.075,.014,.006,gold],[.035,.012,.009,frame]]){
-   mesh(round(7+size,8+size,d,Math.min(.033,d/2)),mat,scene,0,0,z);
+   mesh(round(7+size,8+size,d,Math.min(.033,d/2)),mat,board,0,0,z);
  }
  function texture(c){
    const t=new T.CanvasTexture(c);t.colorSpace=T.SRGBColorSpace;t.anisotropy=Math.min(4,renderer.capabilities.getMaxAnisotropy());return t;
@@ -82,22 +108,24 @@ export function makeTable(canvas,marble,fail){
     const box=round(.997,.997,.072,.017),uv=box.attributes.uv;
     for(let i=0;i<uv.count;i++)uv.setXY(i,(uv.getX(i)+(c*5+r*7)%3)/3,(uv.getY(i)+(r*5+c*2)%3)/3);
     box.translate(c-3,3.5-r,-.017);
-    if((r===0||r===7)&&(c===0||c===6))corners.push(mesh(box,stone[r%2],scene));
+    if((r===0||r===7)&&(c===0||c===6))corners.push(mesh(box,stone[r%2],board));
     else tiles[(r+c)%2].push(box);
  }
- tiles.forEach((arr,i)=>mesh(mergeGeometries(arr),stone[i],scene));
+ tiles.forEach((arr,i)=>mesh(mergeGeometries(arr),stone[i],board));
+
+ board.children.forEach(m=>m.receiveShadow=true);
  // The shape follows the two original title pieces. Units are proportions of
  // a full statuette, with Y along the turned shaft and +Z towards the player.
  const lathe=list=>new T.LatheGeometry(list.map(p=>new T.Vector2(...p)),48).toNonIndexed();
- const foot=lathe([
+ const foot=new T.LatheGeometry([
   [0,0],[.277,0],[.301,.003],[.321,.01],[.329,.018],[.33,.029],[.33,.081],
   [.328,.092],[.323,.104],[.311,.116],[.299,.121],[.254,.127],[.241,.13],
   [.231,.138],[.224,.146],[.224,.151],[.211,.156],[.211,.163],[.195,.17],
   [.179,.184],[.163,.203],[.147,.231],[.138,.264],[.136,.284],[.139,.316],
   [.148,.335],[.161,.345],[.169,.35],[.17,.36],[.186,.364],[.196,.373],
   [.199,.386],[.193,.399],[.175,.412],[.134,.423],[0,.423]
- ]);
- const plaque=round(.53,.596,.145,.035).translate(0,.702,0);
+ ].map(q=>new T.Vector2(...q)),80);
+ const plaque=round(.568,.596,.111,.028).translate(0,.702,.0195);
  // Rolled porcelain / obsidian cradle. The little turned-up tips overlap
  // the two front corners, leaving a pocket around the plaque.
  const cradlePath=new T.CurvePath();
@@ -107,21 +135,46 @@ export function makeTable(canvas,marble,fail){
  cradlePath.add(new T.CubicBezierCurve3(v(.191,.42,.061),v(.248,.42,.061),v(.26,.456,.061),v(.261,.515,.053)));
  const cradle=new T.TubeGeometry(cradlePath,48,.037,14,false).toNonIndexed();
  const tips=[-1,1].map(side=>new T.SphereGeometry(.037,16,10).translate(side*.261,.515,.053).toNonIndexed());
- const statue=mergeGeometries([foot,plaque,cradle,...tips]);
+ // The number follows the turned surface rather than being carried on
+ // a separate card. A wider waist supports the two digits of 10.
+ const sweep=(a,b,x)=>{const u=Math.min(1,Math.max(0,(x-a)/(b-a)));return u*u*(3-2*u)};
+ function relief(x,y){return .211-.49*(y-.245)-1.34*x*x}
+ function turned(double){
+   const geo=foot.clone();
+   const pos=geo.attributes.position;
+   for(let i=0;i<pos.count;i++){
+     const x=pos.getX(i),y=pos.getY(i),z=pos.getZ(i),r=Math.hypot(x,z);
+     if(y<.12||y>.397||r===0)continue;
+     const k=sweep(.121,.157,y)*(1-sweep(.342,.393,y));
+     const side=(double ? .188 : .14)+2.2*(y-.268)*(y-.268);
+     const X=x*(1+k*Math.max(0,side/r-1));
+     const front=sweep(.02,.413,z/r);
+     const blend=sweep(.119,.137,y)*(1-sweep(.343,.382,y))*front;
+     const Z=z+(relief(X,y)-z)*blend;
+     pos.setXYZ(i,X,y,Z);
+   }
+   geo.computeVertexNormals();
+   return mergeGeometries([geo.toNonIndexed(),plaque,cradle,...tips]);
+ }
+ const forms=[turned(false),turned(true)];
+ const band=lathe([[.3298,.038],[.331,.04],[.331,.051],[.3298,.053]]);
+ const trim=new T.MeshStandardMaterial({color:0xbb9956,metalness:.38,roughness:.3});
  // Polished studio lighting: two tall softboxes, edges and contact tones.
  const material=porcelain=>new T.ShaderMaterial({
    uniforms:{ivory:{value:porcelain?1:0}},
    vertexShader:`
      varying vec3 N;
+     varying vec3 raw;
      varying vec3 P;
      void main(){
        N=normalize(normalMatrix*normal);
-       P=position;
+       P=position;raw=normal;
        gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
      }`,
    fragmentShader:`
      uniform float ivory;
      varying vec3 N;
+     varying vec3 raw;
      varying vec3 P;
      float bell(float t) { return exp(-t*t); }
      void main(){
@@ -135,20 +188,24 @@ export function makeTable(canvas,marble,fail){
        float glint=pow(max(0.,dot(n,normalize(vec3(-.38,.63,.77)))),31.);
        float amb=clamp(dot(n,normalize(vec3(.1,.95,.28)))*.36+.63,0.,1.);
        float contact=.17*bell((P.y-.378)/.046)+.15*bell((P.y-.146)/.016);
-       float plane=smoothstep(.43,.55,P.y)*smoothstep(.9,.995,n.z);
+       float plane=smoothstep(.43,.55,P.y)*smoothstep(.9,.995,raw.z);
        float gradient=.4+P.y*.40-P.x*.64;
-       vec3 alabaster=vec3(.965,.928,.86)*(.70+.21*max(l,0.)+.17*amb-contact);
+       vec3 alabaster=vec3(.965,.928,.86)*(.645+.22*max(l,0.)+.15*amb-contact);
        vec3 onyx=vec3(.076,.075,.078)*(.57+amb+.18*l-contact*2.);
        vec3 glaze=mix(onyx,alabaster,ivory);
        vec3 field=mix(vec3(.051,.049,.051)+vec3(.076,.078,.086)*gradient,vec3(.836,.799,.74)+.098*gradient,ivory);
        glaze=mix(glaze,field,plane);
        vec3 shine=vec3(.97,.985,1.)*(strip*.39+silk*.275+glint*.54+top*.48+rim*.16);
-       float edges=1.-smoothstep(.52,.96,n.z);
+       float edges=1.-smoothstep(.49,.96,n.z);
        float neck=smoothstep(.16,.22,P.y)*(1.-smoothstep(.32,.365,P.y));
        glaze=mix(glaze,mix(vec3(.066,.064,.064),vec3(.942,.906,.836),ivory),neck*.72);
-       glaze+=shine*mix(1.13,.48,ivory)*(1.-neck*.83);
+       glaze+=shine*mix(1.13,.42,ivory)*(1.-neck*.83);
        glaze+=mix(vec3(.178,.18,.191),vec3(-.19,-.19,-.18),ivory)*edges*(.45+.52*plane+.21*amb);
        glaze+=mix(vec3(.17),vec3(-.10),ivory)*rim;
+       float faceMask=smoothstep(.89,.999,raw.z)*smoothstep(.46,.53,P.y);
+       glaze=mix(glaze,field,faceMask*.85);
+       float bed=smoothstep(.135,.182,P.y)*(1.-smoothstep(.309,.354,P.y))*smoothstep(.67,.861,raw.z);
+       glaze=mix(glaze,mix(vec3(.077,.076,.08),vec3(.956,.925,.852),ivory),bed*.87);
        gl_FragColor=vec4(glaze,1.);
      }`
  });
@@ -179,104 +236,202 @@ export function makeTable(canvas,marble,fail){
   if(!numbers.has(k))numbers.set(k,decal(256,256,g=>{g.scale(1,1.6);numberArt(g,p.num,white)}));
   return numbers.get(k);
  }
- const faceGeo=new T.PlaneGeometry(.498,.524),numGeo=new T.PlaneGeometry(.418,.251);
- const silhouette=new T.Scene(),front=new T.OrthographicCamera(-4,4,4,-4,.1,60);
- front.position.set(0,0,25);
- renderer.autoClear=false;
+ const faceGeo=new T.PlaneGeometry(.529,.532),numGeo=new T.PlaneGeometry(.395,.195,28,10);
+ const np=numGeo.attributes.position;
+ for(let i=0;i<np.count;i++){
+   const x=np.getX(i),y=np.getY(i)+.249;
+   np.setXYZ(i,x,y,relief(x,y)+.0033);
+ }
+ function statuette(parent){
+    const root=new T.Group();parent.add(root);
+    const shell=mesh(forms[0],finishes[0],root);shell.castShadow=true;
+    const stripe=mesh(band,trim,root);
+    const faceMesh=mesh(faceGeo,finishes[0],root,0,.703,.0765);
+    const numberMesh=mesh(numGeo,finishes[0],root);
+    return {root,shell,stripe,faceMesh,numberMesh};
+ }
+ function decorate(m,p){
+    const white=p.side==='white';
+    m.shell.geometry=forms[+(+p.num===10)];
+    m.shell.material=finishes[white?0:1];
+    m.faceMesh.material=face(p,white);
+    m.numberMesh.material=number(p,white);
+ }
  const shade=document.createElement('canvas');shade.width=shade.height=128;
  const g=shade.getContext('2d'),grad=g.createRadialGradient(64,64,0,64,64,64);
- for(const [at,a] of [[0,.92],[.45,.72],[.65,.37],[.85,.10],[1,0]])grad.addColorStop(at,'rgba(14,10,6,'+a+')');
+ for(const [at,a] of [[0,.95],[.48,.87],[.57,.65],[.69,.25],[.83,.055],[1,0]])grad.addColorStop(at,'rgba(24,17,9,'+a+')');
  g.fillStyle=grad;g.fillRect(0,0,128,128);
- const shadowMat=new T.MeshBasicMaterial({map:texture(shade),transparent:true,depthWrite:false}),shadowGeo=new T.PlaneGeometry(.89,.355);
+ const shadowMat=new T.MeshBasicMaterial({map:texture(shade),transparent:true,depthWrite:false}),shadowGeo=new T.PlaneGeometry(1.13,1.13);
+ // A red inlay sits on the forbidden edge of the tile. Give it its
+ // own depth-tested surface, so it cannot overwrite an upright plaque.
+ const token=document.createElement('canvas');token.width=token.height=128;
+ const pen=token.getContext('2d');
+ for(const [r,tint] of [[63,'#81253b'],[56,'#fffaf0'],[45,'#c41f38']]){
+    pen.beginPath();pen.arc(64,64,r,0,Math.PI*2);pen.fillStyle=tint;pen.fill();
+ }
+ pen.strokeStyle='#fffef5';pen.lineWidth=15;pen.lineCap='round';
+ pen.beginPath();pen.moveTo(38,64);pen.lineTo(90,64);pen.stroke();
+ const disc=new T.MeshBasicMaterial({map:texture(token),transparent:true,depthWrite:false});
+ const discGeo=new T.PlaneGeometry(.217,.235);
  const pieces=Array.from({length:20},()=>{
-   const holder=new T.Group(),base=new T.Group();silhouette.add(holder);holder.add(base);
-   const shadow=mesh(shadowGeo,shadowMat,scene);
-   const shell=mesh(statue,finishes[0],base);
-   const faceMesh=mesh(faceGeo,finishes[0],base,0,.703,.075);
-   const numberMesh=mesh(numGeo,finishes[0],base,0,.272,.213);
-   return {holder,base,shadow,shell,faceMesh,numberMesh};
+    const m=statuette(scene);
+    m.root.rotation.x=Math.PI/2;
+    m.root.scale.setScalar(HEIGHT);
+    m.shadow=mesh(shadowGeo,shadowMat,scene);
+    m.ban=mesh(discGeo,disc,scene);m.ban.renderOrder=1;
+    return m;
  });
- let raf=0,size='',dead=false;
+ // Tile frames are inlaid on the actual playing surface, and depth tested.
+ // The ordinary DOM grid above it stays available to screen readers.
+ const floorArt=document.createElement('canvas');
+ const cellPx=144;
+ floorArt.width=7*cellPx;floorArt.height=8*cellPx;
+ const ctx=floorArt.getContext('2d'),pattern=texture(floorArt);
+ const foil=new T.MeshBasicMaterial({map:pattern,transparent:true,depthWrite:false});
+ const inlay=mesh(new T.PlaneGeometry(7,8*PITCH),foil,scene,0,0,.001);
+ inlay.renderOrder=-3;
+ const gate=new Path2D('M3 7h34v4H3zM6 11v22M10 11v22M30 11v22M34 11v22M4 34h8v3H4zM28 34h8v3h-8zM12 14l6 4v16l-6-3zM28 14l-6 4v16l6-3zM14.5 17v13M25.5 17v13M16 24h.2M24 24h-.2M15 5h10');
+ let stamp='';
+ function lay(cells,eng){
+   const k=JSON.stringify(cells)+eng;
+   if(k===stamp)return;
+   stamp=k;
+   const g=ctx;
+   g.clearRect(0,0,floorArt.width,floorArt.height);
+   function frame(ink,inset,thick){g.lineWidth=thick;g.strokeStyle=ink;g.strokeRect(inset,inset/1.2,100-2*inset,100-2*inset/1.2)}
+   function wash(tint){g.fillStyle=tint;g.fillRect(1,1,98,98)}
+   function spot(x,y,r,ink){g.fillStyle=ink;g.beginPath();g.ellipse(x,y,r,r*.94,0,0,Math.PI*2);g.fill()}
+   for(const q of cells){
+     const {i,cls,empty}=q;
+     const has=name=>cls.split(' ').includes(name);
+     g.save();g.translate((i%7)*cellPx,Math.floor(i/7)*cellPx);g.scale(cellPx/100,cellPx/100);
+     g.lineCap='round';g.lineJoin='round';
+     if(has('sanctuary')){
+       const col=has('blackSan')?'#d8dbbd':'#505f48';
+       frame('#a48b57',3,5);frame('#eee0ad8c',7,1.5);
+       if(empty){
+         g.save();g.translate(21,11);g.scale(1.45,1.29);g.strokeStyle=col;g.lineWidth=2;g.stroke(gate);g.restore();
+         g.fillStyle=col;g.textAlign='center';g.font='bold '+(eng?13.5:16)+'px serif';
+         g.fillText(eng?'Sanctuary':'聖 域',50,84,83);
+       }
+     }
+     if(has('lastFrom')||has('lastTo')){
+       wash(has('lastTo')?'#e5bd501a':'#ecc86535');
+       frame(has('lastTo')?'#daa848':'#c6a359',3.2,5);frame('#ffecb3bf',6.6,1.8);
+     }
+     if(has('selCell')||has('capture')){
+       wash('#529d7638');frame('#275341',5,9);frame('#a8f7d2',5,5);frame('#3b8868',5,2.5);
+     }
+     if(has('special')||has('swapPick')){
+       frame('#946928',8.5,7);frame('#ffe194',8.5,4);
+     }
+     if(has('legal')&&empty){
+       spot(50,50,16,'#182e2766');spot(50,49,14,'#f2ffeb');spot(50,49,10.2,'#327c60');
+     }
+     g.restore();
+   }
+   pattern.needsUpdate=true;
+ }
+ let prev,raf=0,size='',dead=false;
  canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();dead=true;cancelAnimationFrame(raf);fail()});
- canvas.addEventListener('webglcontextrestored',()=>{dead=false});
+ canvas.addEventListener('webglcontextrestored',()=>{dead=false;size=''});
  function draw(data){
   if(dead)throw Error('WebGL context unavailable');
   cancelAnimationFrame(raf);
-  const {angle,unit,w,h,items,motion,black}=data,a=angle*Math.PI/180;
-  const tag=[unit,w,h,devicePixelRatio,angle].join('/');
+  const {angle,azimuth,unit,w,h,items,motion,black,cx,cy}=data,a=radians(angle),b=radians(azimuth);
+  lay(data.cells,data.eng);
+  const tag=[unit,w,h,devicePixelRatio,angle,azimuth,data.turning].join('/');
   if(size!==tag){
-   const ratio=Math.min(3,Math.max(2.9,devicePixelRatio),1680/(unit*h));
-   renderer.setSize(Math.round(unit*w*ratio),Math.round(unit*h*ratio),false);
-   camera.aspect=w/h;camera.fov=360/Math.PI*Math.atan(h/88);
-   camera.position.set(0,-44*Math.sin(a),44*Math.cos(a));camera.lookAt(0,0,0);camera.updateProjectionMatrix();
+   const ratio=Math.min(3,Math.max(2.7,devicePixelRatio),1700/(unit*Math.max(h,w)));
+   if(data.turning){
+     if(canvas.width!==640||canvas.height!==640)renderer.setSize(640,640,false);
+   }else renderer.setSize(Math.round(unit*w*ratio),Math.round(unit*h*ratio),false);
+   camera.aspect=w/h;camera.fov=360/Math.PI*Math.atan(h/(2*D));
+   camera.position.set(D*Math.sin(a)*Math.sin(b),-D*Math.sin(a)*Math.cos(b),D*Math.cos(a));
+   camera.lookAt(0,0,0);camera.updateProjectionMatrix();
+   camera.projectionMatrix.elements[8]=2*cx/w;
+   camera.projectionMatrix.elements[9]=2*cy/h;
+   camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
    camera.updateMatrixWorld();
-   front.left=-w/2;front.right=w/2;front.top=h/2;front.bottom=-h/2;front.updateProjectionMatrix();
    size=tag;
   }
   corners.forEach((q,i)=>q.material=stone[+(i<2?!black:black)]);
-  // The square determines the projected position, dimensions and contact point.
-  // A separate shallow view of the actual meshes preserves the title profile
-  // on the steep board. Occupied neighbours keep distinct silhouettes.
-  const tilt=(angle-27)/10, pitch=(7+tilt*5)*Math.PI/180;
-  const projected=new T.Vector3();
-  function place(m,p,x,y,lift=0,arcing=false){
-    const pos=(y)=>projected.set(x,y,.019).project(camera);
-    const top=pos(y+.5).y*h/2,bottom=pos(y-.5).y*h/2;
-    const span=top-bottom,sx=pos(y).x*w/2;
-    const scale=span*.944/(Math.cos(pitch)+.39*Math.sin(pitch));
-    m.holder.position.set(sx,bottom+span*.029+scale*.33*Math.sin(pitch)+lift*span,arcing?7:-y);
-    m.holder.scale.set(scale*(1.055+.081*tilt),scale,scale);
-    m.base.rotation.set(pitch+.11*lift,Math.atan2(-x,44),0,'XYZ');
-    m.shadow.position.set(x+.035,y-.36,.024);m.shadow.scale.setScalar(1-lift*.91);
+  function edge(m,p){
+    m.ban.visible=!!p?.ban;
+    if(!m.ban.visible)return;
+    const y=p.y*PITCH,t=(camera.position.x-p.x)/(y-camera.position.y);
+    const offset=(dir,arm)=>(Math.abs(t)<.012?dir:Math.sign(t))*Math.max(-.16,.430-arm*Math.abs(t));
+    const pos=({up:[offset(-1,.57),.502],down:[offset(1,.79),-.504],left:[-.423,-.07],right:[.423,-.07]})[p.ban];
+    m.ban.position.set(p.x+pos[0],y+pos[1],.004);
   }
-  let moving;
+  function place(m,x,y,z=0){
+    m.root.position.set(x,y*PITCH,z);
+    m.shadow.position.set(x+.012,y*PITCH+.009,.002);
+    m.shadow.scale.setScalar(HEIGHT*(1-z*.78));
+  }
+  let moving,taken;
   pieces.forEach((m,i)=>{
-    const p=items[i];m.holder.visible=m.shadow.visible=!!p;if(!p)return;
-    const white=p.side==='white';
-    m.shell.material=finishes[white?0:1];m.faceMesh.material=face(p,white);m.numberMesh.material=number(p,white);
+    const p=items[i];edge(m,p);m.root.visible=m.shadow.visible=!!p;if(!p)return;
+    m.root.scale.setScalar(HEIGHT);
+    m.shell.userData.id=p.id;
+    decorate(m,p);
     if(motion&&p.id===motion.id)moving={p,m};
-    else place(m,p,p.x,p.y,p.selected?.034:0);
+    else place(m,p.x,p.y);
   });
+  // Once captured, the identity is public. Use the vacant model slot
+  // for its brief departure, without laying a flat sprite on the board.
+  if(moving&&motion.capture&&items.length<pieces.length){
+    taken=pieces[items.length];
+    taken.shell.userData.id=null;decorate(taken,motion.capture);
+  }
   function frame(){
     if(moving){
       const {p,m}=moving,t=Math.min(1,Math.max(0,(Date.now()-motion.at)/motion.duration)),k=t*t*(3-2*t);
-      place(m,p,p.x+(1-k)*motion.dx,p.y+(1-k)*motion.dy,.165*Math.sin(t*Math.PI),true);
+      place(m,p.x+(1-k)*motion.dx,p.y+(1-k)*motion.dy,.18*Math.sin(t*Math.PI));
+      m.ban.visible=!!p.ban&&t>.78;
+      if(taken){
+        const fraction=1-sweep(.04,.54,t);
+        taken.root.visible=taken.shadow.visible=fraction>0;
+        if(fraction>0){
+          place(taken,p.x,p.y,.07*Math.sin(Math.PI*fraction));
+          taken.root.scale.setScalar(HEIGHT*fraction);
+          taken.shadow.scale.multiplyScalar(fraction);
+        }
+      }
       if(t<1)raf=requestAnimationFrame(frame);
     }
-    renderer.clear();
+    renderer.shadowMap.autoUpdate=false;
+    renderer.shadowMap.needsUpdate=!!moving||prev!==items;
+    prev=items;
     renderer.render(scene,camera);
-    renderer.clearDepth();
-    renderer.render(silhouette,front);
   }
   frame();
  }
- // Detail view reuses exactly the same geometry and the current public decals.
- // Its very small drawing buffer is allocated on the first long press only.
+ const ray=new T.Raycaster();
+ function pick(clientX,clientY){
+   if(dead)return null;
+   const r=canvas.getBoundingClientRect();
+   if(!r.width||!r.height)return null;
+   ray.setFromCamera({x:2*(clientX-r.left)/r.width-1,y:1-2*(clientY-r.top)/r.height},camera);
+   const hit=ray.intersectObjects(pieces.filter(m=>m.root.visible&&m.shell.userData.id).map(m=>m.shell),false)[0];
+   return hit?.object.userData.id||null;
+ }
+ // Independent close-up only while the player holds a piece.
  let study;
  function inspect(p,output,yaw){
    if(!study){
      const painter=new T.WebGLRenderer({canvas:output,alpha:true,antialias:true,powerPreference:'low-power'});
      painter.setSize(288,360,false);
-     const room=new T.Scene(),lens=new T.OrthographicCamera(-.46,.46,1.053,-.097,.1,15);
-     lens.position.z=6;
-     const form=new T.Group();room.add(form);
-     const body=mesh(statue,finishes[0],form);
-     const sign=mesh(faceGeo,finishes[0],form,0,.703,.075);
-     // A turned, round base can be viewed independently of the plaque.
-     // Keep a readable number centred on its neck even when inspecting from the side.
-     const dial=new T.Group();room.add(dial);
-     const num=mesh(numGeo,finishes[0],dial,0,.272,.213);
-     study={painter,room,lens,form,body,sign,dial,num};
+     const room=new T.Scene(),lens=new T.PerspectiveCamera(14.2,.8,.1,12);
+     lens.position.set(0,1.9,4.56);lens.lookAt(0,.465,0);
+     room.add(new T.HemisphereLight(0xfffffc,0xfde5cb,1.8));
+     const key=new T.DirectionalLight(0xfffcf6,2.1);key.position.set(-3,4,4);room.add(key);
+     study={painter,room,lens,figure:statuette(room)};
    }
-   const {painter,room,lens,form,body,sign,dial,num}=study;
+   const {painter,room,lens,figure}=study;
    if(painter.getContext().isContextLost())return false;
-   const white=p.side==='white';
-   form.rotation.set(.121,yaw,0,'XYZ');
-   dial.rotation.set(.121,yaw*(+p.num===10 ? .035:.4),0,'XYZ');
-   num.scale.x=+p.num===10 ? .89:1;
-   body.material=finishes[white?0:1];
-   sign.material=face(p,white);num.material=number(p,white);
+   figure.root.rotation.y=yaw;decorate(figure,p);
    painter.render(room,lens);return true;
  }
- return {draw,inspect,stop:()=>cancelAnimationFrame(raf)};
+ return {draw,inspect,pick,stop:()=>cancelAnimationFrame(raf)};
 }
