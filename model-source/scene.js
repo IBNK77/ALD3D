@@ -1,10 +1,12 @@
+import {adorn,dissolve} from './statues.js';
+export {createGallery} from './gallery.js';
 import * as T from "three";
 import {RoundedBoxGeometry} from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
 // World units use the width of a tile. One camera projects the entire board.
 const PITCH=1.26,HEIGHT=.985,D=29;
 const radians=deg=>deg*Math.PI/180;
-export function view(angle,azimuth){
+export function view(angle,azimuth,figures=false){
   const a=radians(angle),b=radians(azimuth),cs=Math.cos(a),sn=Math.sin(a),c=Math.cos(b),s=Math.sin(b);
   let left=Infinity,right=-Infinity,top=-Infinity,bottom=Infinity;
   function include(x,y,z){
@@ -15,7 +17,7 @@ export function view(angle,azimuth){
   }
   for(const r of [1,-1])for(const t of [-1,1]){
     for(const z of [-.38,0])include(r*3.66,t*4.16*PITCH,z);
-    for(const h of [0,HEIGHT+.19])include(r*3.34,t*(3.5*PITCH+.12),h);
+    for(const h of [0,figures?1.36:HEIGHT+.19])include(r*(figures?3.46:3.34),t*(3.5*PITCH+(figures? .24:.12)),h);
   }
   return {angle,azimuth,pitch:PITCH,distance:D,cx:(left+right)/2,cy:(bottom+top)/2,w:right-left+.11,h:top-bottom+.14};
 }
@@ -242,6 +244,68 @@ export function makeTable(canvas,marble,fail){
    const x=np.getX(i),y=np.getY(i)+.249;
    np.setXYZ(i,x,y,relief(x,y)+.0033);
  }
+ // A floating cartouche is projected at the foot of a statue. Its text is
+ // screen-aligned for every camera angle, including the lowest preset.
+ const nameplates=new Map(),labelGeo=new T.PlaneGeometry(.738,.285);
+ function nameplate(p){
+  const white=p.side==='white',k=p.kind,key=[p.side,k,p.letter,p.num].join('-');
+  if(!nameplates.has(key)){
+   const label=decal(288,112,g=>{
+    const ink=white?'#12140e':'#fff8e6',rim=white?'#917241':'#dbb877';
+    const panel=(x,ink)=>{
+      const s=12,a=288-x,b=112-x;
+      g.fillStyle=ink;g.beginPath();g.moveTo(x+s,x);g.lineTo(a-s,x);
+      g.lineTo(a,x+s);g.lineTo(a,b-s);g.lineTo(a-s,b);g.lineTo(x+s,b);
+      g.lineTo(x,b-s);g.lineTo(x,x+s);g.closePath();g.fill()
+    };
+    panel(1,white?'#514026':'#10100e');panel(5,white?'#b09a69':'#dcc08d');
+    const fill=g.createLinearGradient(0,0,0,112);
+    fill.addColorStop(0,white?'#fff9e9':'#353639');
+    fill.addColorStop(1,white?'#f6efde':'#111114');panel(10,fill);
+    const two=p.num===10,known=k!=='hidden'||p.letter;
+    mark(g,p.letter||'?',known?65:75,56,known?82:90,74,ink);
+    if(known){
+      g.save();g.translate(two?136:148,55);
+      g.strokeStyle=g.fillStyle=ink;
+      if(k==='angel'||k==='arch'){
+        g.lineWidth=10;g.beginPath();g.ellipse(0,0,24,14,0,0,2*Math.PI);g.stroke();
+        if(k==='arch'){
+         g.strokeStyle=rim;g.lineWidth=10;g.beginPath();g.moveTo(-20,-29);g.lineTo(20,-29);g.stroke();
+        }
+      }else if(k==='devil'){
+        g.beginPath();g.moveTo(-29,-19);g.lineTo(0,-5);g.lineTo(29,-19);
+        g.lineTo(17,10);g.lineTo(0,22);g.lineTo(-17,10);g.fill()
+      }else mark(g,'?',0,0,44,56,ink);
+      g.restore();
+    }else{
+      g.fillStyle=rim;g.save();g.translate(142,56);g.rotate(.785);g.fillRect(-7,-7,14,14);g.restore();
+    }
+    if(two){mark(g,'1',196,56,46,72,ink);mark(g,'0',241,56,46,72,ink)}
+    else mark(g,''+p.num,224,56,58,74,ink)
+   });
+   label.depthTest=false;nameplates.set(key,label);
+   if(nameplates.size>80){
+     const k=nameplates.keys().next().value,expired=nameplates.get(k);
+     expired.map.dispose();expired.dispose();nameplates.delete(k)
+   }
+  }
+  return nameplates.get(key);
+ }
+ function caption(m,p){
+   m.label.visible=!!p?.statue;
+   if(!m.label.visible)return;
+   m.label.material=nameplate(p);
+   m.label.scale.setScalar(plaqueSize);
+   m.label.quaternion.copy(camera.quaternion);m.label.userData.id=p.id;
+ }
+ function follow(m,x,y,z){
+   if(!m.label.visible)return;
+   const front=.14+(1-plaqueSize)*.22;
+   m.label.position.set(x+Math.sin(bAngle)*front,y*PITCH-Math.cos(bAngle)*front,z+.143*plaqueSize);
+ }
+ let bAngle=0,plaqueSize=1;
+
+
  function statuette(parent){
     const root=new T.Group();parent.add(root);
     const shell=mesh(forms[0],finishes[0],root);shell.castShadow=true;
@@ -250,7 +314,13 @@ export function makeTable(canvas,marble,fail){
     const numberMesh=mesh(numGeo,finishes[0],root);
     return {root,shell,stripe,faceMesh,numberMesh};
  }
- function decorate(m,p){
+ function decorate(m,p,inspect=false){
+    dissolve(m.shell,1);
+    m.stripe.visible=m.faceMesh.visible=m.numberMesh.visible=!p.statue;
+    if(p.statue){
+      adorn(m.shell,p.statue,p.side==='white',inspect);
+      return;
+    }
     const white=p.side==='white';
     m.shell.geometry=forms[+(+p.num===10)];
     m.shell.material=finishes[white?0:1];
@@ -286,6 +356,7 @@ export function makeTable(canvas,marble,fail){
     m.root.rotation.x=Math.PI/2;
     m.faceMesh.renderOrder=m.numberMesh.renderOrder=3;
     m.root.scale.setScalar(HEIGHT);
+    m.label=mesh(labelGeo,finishes[0],scene);m.label.visible=false;m.label.renderOrder=6;
     m.shadow=mesh(shadowGeo,shadowMat,scene);
     m.ban=new T.Group();scene.add(m.ban);
     m.bridge=mesh(across.bridge,bar,m.ban);m.bridge.renderOrder=1;
@@ -350,7 +421,7 @@ export function makeTable(canvas,marble,fail){
   if(dead)throw Error('WebGL context unavailable');
   cancelAnimationFrame(raf);
   const {angle,azimuth,unit,w,h,items,motion,black,cx,cy}=data,a=radians(angle),b=radians(azimuth);
-  lay(data.cells,data.eng);
+  bAngle=b;lay(data.cells,data.eng);
   const tag=[unit,w,h,devicePixelRatio,angle,azimuth,data.turning].join('/');
   if(size!==tag){
    const ratio=Math.min(3,Math.max(2.7,devicePixelRatio),1700/(unit*Math.max(h,w)));
@@ -359,13 +430,21 @@ export function makeTable(canvas,marble,fail){
    }else renderer.setSize(Math.round(unit*w*ratio),Math.round(unit*h*ratio),false);
    camera.aspect=w/h;camera.fov=360/Math.PI*Math.atan(h/(2*D));
    camera.position.set(D*Math.sin(a)*Math.sin(b),-D*Math.sin(a)*Math.cos(b),D*Math.cos(a));
-   camera.lookAt(0,0,0);camera.updateProjectionMatrix();
-   camera.projectionMatrix.elements[8]=2*cx/w;
-   camera.projectionMatrix.elements[9]=2*cy/h;
-   camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+   camera.lookAt(0,0,0);
    camera.updateMatrixWorld();
    size=tag;
   }
+  // Zoom in the projection itself. Keep the framebuffer the size of the
+  // viewport and apply the same off-centre projection to the picking ray.
+  const {zoom,panX,panY}=data;
+  camera.zoom=zoom;
+  camera.updateProjectionMatrix();
+  camera.projectionMatrix.elements[8]=2*(cx*zoom/w-panX);
+  camera.projectionMatrix.elements[9]=2*(cy*zoom/h+panY);
+  camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+  const detail=zoom>=1.72&&!data.turning;
+  // Leave room for the folds of the robe and the base at close range.
+  plaqueSize=Math.max(.58,zoom**(-.42));
   corners.forEach((q,i)=>q.material=stone[+(i<2?!black:black)]);
   function edge(m,p){
     m.ban.visible=!!p?.ban;
@@ -381,16 +460,21 @@ export function makeTable(canvas,marble,fail){
     m.ban.position.set(p.x+dx,p.y*PITCH+dy*span,.004);
   }
   function place(m,x,y,z=0){
+    follow(m,x,y,z);
     m.root.position.set(x,y*PITCH,z);
     m.shadow.position.set(x+.012,y*PITCH+.009,.002);
     m.shadow.scale.setScalar(HEIGHT*(1-z*.78));
   }
-  let moving,taken;
+  // A statue turns on its plinth. The plaque and no-return edge are separate.
+  const facing=p=>p.statue?p.heading+(data.flipped?Math.PI:0):0;
+  let moving,taken;const changes=[];
   pieces.forEach((m,i)=>{
-    const p=items[i];edge(m,p);m.root.visible=m.shadow.visible=!!p;if(!p)return;
-    m.root.scale.setScalar(HEIGHT);
+    const p=items[i];edge(m,p);caption(m,p);m.root.visible=m.shadow.visible=!!p;if(!p)return;
+    m.root.scale.setScalar(p.statue? .938:HEIGHT);
     m.shell.userData.id=p.id;
-    decorate(m,p);
+    m.root.rotation.y=facing(p);
+    decorate(m,p,detail);
+    if(p.statue&&p.changed&&Date.now()-p.changed<850)changes.push([m.shell,p.changed]);
     if(motion&&p.id===motion.id)moving={p,m};
     else place(m,p.x,p.y);
   });
@@ -398,11 +482,23 @@ export function makeTable(canvas,marble,fail){
   // for its brief departure, without laying a flat sprite on the board.
   if(moving&&motion.capture&&items.length<pieces.length){
     taken=pieces[items.length];
-    taken.shell.userData.id=null;decorate(taken,motion.capture);
+    taken.shell.userData.id=null;decorate(taken,motion.capture,detail);
+    taken.root.rotation.y=facing(motion.capture);
   }
   function frame(){
+    let again=false;
+    for(const [shell,at] of changes){
+      const f=Math.max(0,(Date.now()-at)/850);dissolve(shell,f);
+      if(f<1)again=true;
+    }
     if(moving){
       const {p,m}=moving,t=Math.min(1,Math.max(0,(Date.now()-motion.at)/motion.duration)),k=t*t*(3-2*t);
+      if(p.statue){
+        // Pivot by the shorter arc as the statue lifts.
+        const delta=p.heading-motion.fromHeading;
+        const arc=Math.atan2(Math.sin(delta),Math.cos(delta));
+        m.root.rotation.y=facing(p)-arc*(1-sweep(0,.55,t));
+      }
       place(m,p.x+(1-k)*motion.dx,p.y+(1-k)*motion.dy,.18*Math.sin(t*Math.PI));
       m.ban.visible=!!p.ban&&t>.78;
       if(taken){
@@ -410,12 +506,13 @@ export function makeTable(canvas,marble,fail){
         taken.root.visible=taken.shadow.visible=fraction>0;
         if(fraction>0){
           place(taken,p.x,p.y,.07*Math.sin(Math.PI*fraction));
-          taken.root.scale.setScalar(HEIGHT*fraction);
+          taken.root.scale.setScalar((motion.capture.statue? .938:HEIGHT)*fraction);
           taken.shadow.scale.multiplyScalar(fraction);
         }
       }
-      if(t<1)raf=requestAnimationFrame(frame);
+      if(t<1)again=true;
     }
+    if(again)raf=requestAnimationFrame(frame);
     renderer.shadowMap.autoUpdate=false;
     renderer.shadowMap.needsUpdate=!!moving||prev!==items;
     prev=items;
@@ -429,6 +526,8 @@ export function makeTable(canvas,marble,fail){
    const r=canvas.getBoundingClientRect();
    if(!r.width||!r.height)return null;
    ray.setFromCamera({x:2*(clientX-r.left)/r.width-1,y:1-2*(clientY-r.top)/r.height},camera);
+   const label=ray.intersectObjects(pieces.filter(m=>m.label.visible).map(m=>m.label),false)[0];
+   if(label)return label.object.userData.id;
    const hit=ray.intersectObjects(pieces.filter(m=>m.root.visible&&m.shell.userData.id).map(m=>m.shell),false)[0];
    return hit?.object.userData.id||null;
  }
@@ -437,7 +536,7 @@ export function makeTable(canvas,marble,fail){
  function inspect(p,output,yaw){
    if(!study){
      const painter=new T.WebGLRenderer({canvas:output,alpha:true,antialias:true,powerPreference:'low-power'});
-     painter.setSize(288,360,false);
+     painter.setSize(416,520,false);
      const room=new T.Scene(),lens=new T.PerspectiveCamera(14.2,.8,.1,12);
      lens.position.set(0,1.9,4.56);lens.lookAt(0,.465,0);
      room.add(new T.HemisphereLight(0xfffffc,0xfde5cb,1.8));
@@ -446,7 +545,10 @@ export function makeTable(canvas,marble,fail){
    }
    const {painter,room,lens,figure}=study;
    if(painter.getContext().isContextLost())return false;
-   figure.root.rotation.y=yaw;decorate(figure,p);
+   figure.root.rotation.y=yaw;decorate(figure,p,true);
+   figure.root.scale.setScalar(p.statue? .817:1);
+   if(p.statue)lens.position.set(0,1.33,4.87);else lens.position.set(0,1.9,4.56);
+   lens.lookAt(0,p.statue? .494:.465,0);
    painter.render(room,lens);return true;
  }
  return {draw,inspect,pick,stop:()=>cancelAnimationFrame(raf)};
