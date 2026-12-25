@@ -262,23 +262,34 @@ export function makeTable(canvas,marble,fail){
  for(const [at,a] of [[0,.95],[.48,.87],[.57,.65],[.69,.25],[.83,.055],[1,0]])grad.addColorStop(at,'rgba(24,17,9,'+a+')');
  g.fillStyle=grad;g.fillRect(0,0,128,128);
  const shadowMat=new T.MeshBasicMaterial({map:texture(shade),transparent:true,depthWrite:false}),shadowGeo=new T.PlaneGeometry(1.13,1.13);
- // A red inlay sits on the forbidden edge of the tile. Give it its
- // own depth-tested surface, so it cannot overwrite an upright plaque.
+ // Tile-local coordinates, independent of the camera. Both ends of a
+ // forbidden edge remain inside the occupied tile, even on adjacent bans.
  const token=document.createElement('canvas');token.width=token.height=128;
  const pen=token.getContext('2d');
- for(const [r,tint] of [[63,'#81253b'],[56,'#fffaf0'],[45,'#c41f38']]){
+ for(const [r,tint] of [[63,'#8a142a'],[56,'#fffaf0'],[44,'#d01932']]){
     pen.beginPath();pen.arc(64,64,r,0,Math.PI*2);pen.fillStyle=tint;pen.fill();
  }
- pen.strokeStyle='#fffef5';pen.lineWidth=15;pen.lineCap='round';
- pen.beginPath();pen.moveTo(38,64);pen.lineTo(90,64);pen.stroke();
- const disc=new T.MeshBasicMaterial({map:texture(token),transparent:true,depthWrite:false});
- const discGeo=new T.PlaneGeometry(.217,.235);
+ pen.strokeStyle='#fffef5';pen.lineWidth=17;pen.lineCap='round';
+ pen.beginPath();pen.moveTo(37,64);pen.lineTo(91,64);pen.stroke();
+ const disc=new T.MeshBasicMaterial({map:texture(token),transparent:true,depthWrite:false,depthTest:false});
+ const bar=new T.MeshBasicMaterial({color:0xc32438,transparent:true,depthWrite:false,opacity:.82});
+ const insetX=.393,insetY=PITCH/2-.142;
+ function pair(dx,dy){
+   const pins=mergeGeometries([-1,1].map(s=>new T.PlaneGeometry(.186,.223).translate(dx*s,dy*s,.001)));
+   const bridge=new T.PlaneGeometry(dx?dx*2:.024,dy?dy*2:.029);
+   return {pins,bridge};
+ }
+ const across=pair(insetX,0),along=pair(0,insetY);
+ const edges={up:[0,insetY,across],down:[0,-insetY,across],left:[-insetX,0,along],right:[insetX,0,along]};
  const pieces=Array.from({length:20},()=>{
     const m=statuette(scene);
     m.root.rotation.x=Math.PI/2;
+    m.faceMesh.renderOrder=m.numberMesh.renderOrder=3;
     m.root.scale.setScalar(HEIGHT);
     m.shadow=mesh(shadowGeo,shadowMat,scene);
-    m.ban=mesh(discGeo,disc,scene);m.ban.renderOrder=1;
+    m.ban=new T.Group();scene.add(m.ban);
+    m.bridge=mesh(across.bridge,bar,m.ban);m.bridge.renderOrder=1;
+    m.pins=mesh(across.pins,disc,m.ban);m.pins.renderOrder=2;
     return m;
  });
  // Tile frames are inlaid on the actual playing surface, and depth tested.
@@ -359,10 +370,15 @@ export function makeTable(canvas,marble,fail){
   function edge(m,p){
     m.ban.visible=!!p?.ban;
     if(!m.ban.visible)return;
-    const y=p.y*PITCH,t=(camera.position.x-p.x)/(y-camera.position.y);
-    const offset=(dir,arm)=>(Math.abs(t)<.012?dir:Math.sign(t))*Math.max(-.16,.430-arm*Math.abs(t));
-    const pos=({up:[offset(-1,.57),.502],down:[offset(1,.79),-.504],left:[-.423,-.07],right:[.423,-.07]})[p.ban];
-    m.ban.position.set(p.x+pos[0],y+pos[1],.004);
+    const [dx,dy,geo]=edges[p.ban];
+    m.pins.geometry=geo.pins;m.bridge.geometry=geo.bridge;
+    // At a diagonal, the nearer corner of a plaque projects over a pin.
+    // Allow a small inset along the rank, keeping both ends aligned. The
+    // engraved letters and digits are painted last and remain readable.
+    const slant=sweep(6,25,Math.abs(azimuth));
+    const span=1-(dy<0?.10:.225)*slant;
+    m.ban.scale.y=span;
+    m.ban.position.set(p.x+dx,p.y*PITCH+dy*span,.004);
   }
   function place(m,x,y,z=0){
     m.root.position.set(x,y*PITCH,z);
