@@ -4523,6 +4523,11 @@ function createCPUBrain(){
   const goalDist=[0,1].map(o=>Array.from({length:56},(_,p)=>Math.min(dist[p][goals[o][0]],dist[p][goals[o][1]])));
   const atGate=goals.map(gs=>gs.flatMap(g=>adjacent[g]));
   const approaches=goalDist.map(ds=>ds.map((d,p)=>d===2?adjacent[p].filter(v=>ds[v]===1):[]));
+  // Board edges and sanctuary access are constant for each side and type.
+  // Precompute static exclusions once; check the return ban on each visit.
+  const steps=[0,1].map(o=>[0,1].map(t=>adjacent.map(ns=>
+    ns.filter(q=>goalDist[1-o][q]!==0&&(!t||goalDist[o][q]!==0)))));
+  const launch=goalDist.map(ds=>ds.flatMap((d,i)=>d===2?[i]:[]));
   const pop=Array.from({length:32},(_,n)=>n.toString(2).replace(/0/g,'').length);
   let seed=0x49af310d;
   function randomKey(){seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return seed>>>0}
@@ -4609,8 +4614,8 @@ function createCPUBrain(){
     const out=[];
     for(let i=0;i<b.ps.length;i++){
       const p=b.ps[i];if(p.o!==owner||p.pos<0)continue;
-      for(const to of adjacent[p.pos]){
-        if(to===p.prev||ownGoals[owner].includes(to)||(p.t&&goals[owner].includes(to)))continue;
+      for(const to of steps[owner][p.t][p.pos]){
+        if(to===p.prev)continue;
         const c=b.board[to];if(captures&&c<0)continue;if((c<0||b.ps[c].o!==owner)&&!repeats(b,i,to,c))out.push({i,to,c});
       }
     }return out;
@@ -4678,28 +4683,41 @@ function createCPUBrain(){
     TD=new Int8Array(SIZE),TF=new Uint8Array(SIZE),TM=new Int16Array(SIZE),TG=new Uint16Array(SIZE);
   const historyHeuristic=[new Int32Array(1120),new Int32Array(1120)];let generation=0;
   const attacks=[new Uint8Array(56),new Uint8Array(56)];
+  // A defender on an entrance can be taken by the runner. Count pieces
+  // that can actually recapture there, including each piece's no-return rule.
+  const corner=[0,6,49,55],diagonal=[8,12,43,47];
   const race=[0,1000,445,230,158,104,72,45,28,16,7,2,0];
-  const weights=Object.freeze({angel:455,devil:69,mobility:6,exposed:295,guarded:143,deathLetter:36,deathMargin:35,decoy:.16});
+  const weights=Object.freeze({angel:470,devil:62,mobility:7,exposed:355,guarded:166,deathLetter:36,deathMargin:35,decoy:.26});
+  // Evaluation is synchronous and contains no recursive search. Reuse its
+  // scratch space, including the four best paths, between leaf positions.
+  const v=[0,0],runners=[[],[]],wings=[[30,30],[30,30]],threats=[[],[]],protectedRoute=[30,30];
+  const nearest=[20,20,20,20],guards=[0,0,0,0],incoming=[0,0,0,0],priority=[1,.56,.29,.12];
   function evaluate(b,turn=1){
-    const v=[0,0],runners=[[],[]],wings=[[30,30],[30,30]],threats=[[],[]],protectedRoute=[30,30];
+    v[0]=v[1]=0;guards.fill(0);incoming.fill(20);nearest.fill(20);protectedRoute.fill(30);
+    for(let o=0;o<2;o++){threats[o].length=0;runners[o].length=0;wings[o].fill(30)}
     attacks[0].fill(0);attacks[1].fill(0);
     for(const p of b.ps){if(p.pos<0)continue;
+      const base=2*(1-p.o);
+      nearest[base]=Math.min(nearest[base],dist[p.pos][goals[1-p.o][0]]);
+      nearest[base+1]=Math.min(nearest[base+1],dist[p.pos][goals[1-p.o][1]]);
       if(!p.t&&goalDist[p.o][p.pos]<=5)threats[p.o].push(p);
-      for(const to of adjacent[p.pos]){
-        if(to===p.prev||ownGoals[p.o].includes(to)||(p.t&&goals[p.o].includes(to)))continue;
+      for(const to of steps[p.o][p.t][p.pos]){
+        if(to===p.prev)continue;
         const c=b.board[to];if(c>=0&&b.ps[c].o!==p.o&&deathShield(b,b.ps[c]))continue;
         attacks[p.o][to]++;
       }
-    }
-    const guards=[0,0,0,0];
-    for(const p of b.ps)if(p.pos>=0){
       const d=goalDist[1-p.o][p.pos];
       if(d<=3)guards[p.o*2+(p.pos%7>3?1:0)]+=d<=2?2:1;
+      if(!p.t&&goalDist[p.o][p.pos]<=6){
+        const j=(1-p.o)*2;
+        incoming[j]=Math.min(incoming[j],dist[p.pos][corner[j]]);
+        incoming[j+1]=Math.min(incoming[j+1],dist[p.pos][corner[j+1]]);
+      }
     }
     for(const p of b.ps){if(p.pos<0)continue;
       const o=p.o,e=1-o,shield=deathShield(b,p);let mobility=0,path=30,safe=0,pressure=0;
-      for(const to of adjacent[p.pos]){
-        if(to===p.prev||ownGoals[o].includes(to)||(p.t&&goals[o].includes(to)))continue;
+      for(const to of steps[o][p.t][p.pos]){
+        if(to===p.prev)continue;
         const c=b.board[to];if(c>=0&&b.ps[c].o===o)continue;
         mobility++;if(c>=0&&deathShield(b,b.ps[c]))continue;
         const risk=attacks[e][to]&&!shield?1:0;
@@ -4710,12 +4728,10 @@ function createCPUBrain(){
       if(!mobility&&p.t)v[o]-=10;
       const rawDistance=goalDist[o][p.pos];
       if(!p.t){
+        if(!shield&&attacks[o][p.pos])v[o]+=18;
         if(rawDistance<=5&&path<=rawDistance+1){
           const gate=goals[o][p.pos%7<4?0:1];
-          let reach=20;
-          for(const q of b.ps)if(q.o===e&&q.pos>=0){
-            const d=dist[q.pos][gate];if(d<reach)reach=d;
-          }
+          const reach=nearest[o*2+(gate%7===0?0:1)];
           const lead=reach-rawDistance+(turn===o?1:0);
           if(lead>0&&path===rawDistance&&(!attacks[e][p.pos]||turn===o||shield))
             v[o]+=(6-rawDistance)*(lead>=2?120:23);
@@ -4723,7 +4739,10 @@ function createCPUBrain(){
         }
         v[o]+=weights.angel;
         if(!mobility)v[o]-=65;else if(!safe&&!shield)v[o]-=45;
-        path=Math.min(path,rawDistance+8);runners[o].push(path);
+        path=Math.min(path,rawDistance+8);
+        const queue=runners[o];let i=queue.length;
+        while(i>0&&queue[i-1]>path){queue[i]=queue[i-1];i--}
+        queue[i]=path;
         const wing=p.pos%7<3?0:p.pos%7>3?1:-1;
         if(wing>=0)wings[o][wing]=Math.min(wings[o][wing],path);
         v[o]+=Math.max(0,11-path)*5;
@@ -4749,14 +4768,22 @@ function createCPUBrain(){
         }
         if(attacks[e][p.pos])v[o]+=shield?40:(b.mask[o]&(1<<p.l)?-12:16);
         // Keep an unneeded Devil useful as a blocker, without hoarding expendable ones.
-        if(rawDistance>=7)v[o]+=Math.max(0,3-Math.min(...ownGoals[o].map(g=>dist[p.pos][g])))*3;
+        if(rawDistance>=7)v[o]+=Math.max(0,3-home)*3;
       }
       if(shield&&!p.t&&attacks[e][p.pos])v[o]+=35;
     }
     for(let o=0;o<2;o++){
-      for(let i=o*2;i<o*2+2;i++)v[o]+=guards[i]===0?-115:Math.min(guards[i],3)*21;
-      runners[o].sort((a,b)=>a-b);
-      for(let i=0;i<Math.min(4,runners[o].length);i++)v[o]+=(race[Math.min(12,runners[o][i])]||0)*[1,.56,.29,.12][i];
+      for(let i=o*2;i<o*2+2;i++){
+        const g=corner[i],r=diagonal[i],a=attacks[o][adjacent[g][0]],z=attacks[o][adjacent[g][1]];
+        const urgent=Math.max(0,6-incoming[i]),anchor=b.ps[b.board[r]];
+        v[o]+=guards[i]===0?-105:Math.min(guards[i],3)*18;
+        v[o]+=(Math.min(1,a)+Math.min(1,z))*(44+urgent*16);
+        if(!a&&!z)v[o]-=urgent*39;
+        if(anchor&&anchor.o===o&&attacks[o][r])v[o]+=22+urgent*10;
+        // A contested corner needs an escort for the defender, or a second line.
+        if(incoming[i]<=3&&a+z>2)v[o]+=52;
+      }
+      for(let i=0;i<Math.min(4,runners[o].length);i++)v[o]+=(race[Math.min(12,runners[o][i])]||0)*priority[i];
       if(wings[o][0]<=5&&wings[o][1]<=5)v[o]+=(12-wings[o][0]-wings[o][1])*12;
       const a=b.cemA[o],d=b.cemD[o],count=pop[b.mask[o]];
       v[o]+=count*weights.deathLetter+Math.max(0,d-a)*weights.deathMargin;
@@ -4802,8 +4829,9 @@ function createCPUBrain(){
   // Include a quiet breakthrough at the horizon. Once on a gate square
   // only a legal, non-losing capture or an earlier win stops the runner.
   function breakthrough(b,o){
-    for(let i=0;i<b.ps.length;i++){
-      const p=b.ps[i];if(p.o!==o||p.pos<0||p.t||goalDist[o][p.pos]!==2)continue;
+    for(const square of launch[o]){
+      const i=b.board[square];if(i<0)continue;
+      const p=b.ps[i];if(p.o!==o||p.t)continue;
       for(const to of approaches[o][p.pos]){
         if(to===p.prev)continue;
         const c=b.board[to];
@@ -4857,7 +4885,10 @@ function createCPUBrain(){
     checkBudget(ctx);
     if(winningMove(b,o))return WIN-ply;
     if(breakthrough(b,o))return WIN-ply-2;
-    const threatened=!!winningMove(b,1-o),stand=threatened&&ply<60&&left> -2?0:evaluate(b,o)*(o?1:-1);
+    // At the horizon an undefended two-step goal is already urgent.
+    // Include quiet defensive moves that cover it or force an earlier win.
+    const check=winningMove(b,1-o),pending=!check&&left>=0&&breakthrough(b,1-o);
+    const threatened=check||pending,stand=threatened&&ply<60&&left> -2?0:evaluate(b,o)*(o?1:-1);
     if(ply>=60||left<=-2)return stand-(threatened?2400:0);
     if(left<=0&&!threatened)return stand;
     let best=threatened?-WIN:stand;
@@ -4865,7 +4896,7 @@ function createCPUBrain(){
     const list=ordered(b,o,ctx,ply,-1,!threatened);
     for(const m of list){const s=apply(b,m);let value;
       try{
-        value=s.winner>=0?(s.winner===o?WIN-ply:-WIN+ply):winningMove(b,1-o)?-WIN+ply+1:-quiet(b,1-o,-beta,-alpha,ctx,ply+1,left-1);
+        value=s.winner>=0?(s.winner===o?WIN-ply:-WIN+ply):winningMove(b,1-o)?-WIN+ply+1:pending&&breakthrough(b,1-o)?-WIN+ply+3:-quiet(b,1-o,-beta,-alpha,ctx,ply+1,left-1);
       }finally{undo(b,m,s)}
       best=Math.max(best,value);alpha=Math.max(alpha,value);if(alpha>=beta)break;
     }
@@ -4875,6 +4906,7 @@ function createCPUBrain(){
     if(depth<=0)return quiet(b,o,alpha,beta,ctx,ply,ctx.qDepth);
     checkBudget(ctx);if(ply>=60)return evaluate(b,o)*(o?1:-1);
     if(winningMove(b,o))return WIN-ply;
+    if(breakthrough(b,o))return WIN-ply-2;
     const keys=ttKeys(b,o),idx=keys[2],match=TF[idx]&&T0[idx]===keys[0]&&T1[idx]===keys[1],oldAlpha=alpha,oldBeta=beta;
     let ttMove=match?TM[idx]:-1;
     if(match&&TD[idx]>=depth){
@@ -4998,9 +5030,23 @@ function createCPUBrain(){
     const board=worlds[0].b;
     let pool=moves(board,1).map(m=>({...m,id:view[m.i].id,...risk(board,m,belief)}));
     if(!pool.length)return null;
-    const sure=pool.filter(c=>c.win>.999999);
+    // A guaranteed goal in two beats a speculative last-Angel capture.
+    // risk() covers every compatible deal, including DEATH and the opponent's
+    // immediate reply. Only a legal, non-losing recapture can then stop us.
+    const direct=pool.filter(c=>{
+      if(!board.ps[c.i].t&&goalDist[1][c.to]===0)return true;
+      if(c.c<0||board.angels[0]!==1)return false;
+      const target=belief.prob[belief.index[c.c]];
+      for(let j=5;j<10;j++)if(target[j]>0)return false;
+      return true;
+    });
+    const sure=direct.length?direct:pool.filter(c=>{
+      const p=board.ps[c.i];
+      return !p.t&&goalDist[1][c.to]===1&&c.loss===0&&
+        (deathShield(board,p)||!threatenedAt(board,c.to,0));
+    });
     if(sure.length)pool=sure;
-    else if(pool.some(c=>c.loss<1e-8))pool=pool.filter(c=>c.loss<.999999);
+    else if(pool.some(c=>c.loss<.999999))pool=pool.filter(c=>c.loss<.999999);
     let depth=0,lastYield=started,aborted=false;
     const tactical=c=>c.win*18000-c.loss*22000-c.exposure;
     function aggregate(c,values){
@@ -5016,11 +5062,23 @@ function createCPUBrain(){
       const p=view[c.i],q=view[c.c];c.cycle=0;c.bonus=0;c.exposure=exposure(board,c,belief);
       // Encourage ambiguous threats, preemptive interception and information.
       if(q)c.bonus=belief.targets[belief.index[c.c]]*(goalDist[0][c.to]<=3?42:12);
-      if(!p.seenT&&p.t&&goalDist[1][c.to]<=3)c.bonus+=16;
+      // A concealed Devil can pry a guard off a gate or ask to be taken.
+      // Price this option once, outside the perfect-play sample searches.
+      if(!p.seenT&&p.t){
+        const d=goalDist[1][c.to],advance=goalDist[1][p.pos]-d;
+        if(d<=3)c.bonus+=16;
+        if(advance>0&&d>=1&&d<=6){
+          const fresh=!(board.mask[1]&(1<<p.l));
+          const offered=threatenedAt(board,c.to,0);
+          const pressure=adjacent[c.to].some(at=>board.board[at]>=0&&!board.ps[board.board[at]].o);
+          c.bonus+=18+(pressure?22:0)+(fresh&&offered?35:0);
+          if(d===2||d===1)c.bonus+=28;
+        }
+      }
       if(p.promoted)for(const x of view)if(!x.o&&x.pos>=0&&x.l===null&&dist[c.to][x.pos]<=2)c.bonus+=7;
       const scores=worlds.map(({b})=>{
         const s=apply(b,c);
-        if(repeat.size&&repeat.has(positionKey(b.ps)))c.cycle=135;
+        if(b===board&&repeat.size&&repeat.has(positionKey(b.ps)))c.cycle=135;
         const v=s.winner>=0?(s.winner?WIN:-WIN):winningMove(b,0)?-WIN+1:evaluate(b,0);
         undo(b,c,s);return v;
       });
@@ -5035,7 +5093,7 @@ function createCPUBrain(){
         const limit=Math.max(3,cfg.width-2*(d-2));
         pool=pool.filter((c,j)=>j<limit||j<limit+4&&(c.score>=pool[0].score-78||c.c>=0&&d===2));
       }
-      const round=pool.map(()=>[]);
+      const round=pool.map(()=>[]);let compared=0;
       try{
         for(const {b,ctx} of worlds){
           for(let j=0;j<pool.length;j++){
@@ -5047,14 +5105,24 @@ function createCPUBrain(){
             finally{undo(b,c,s)}
             if(!cfg.noYield&&performance.now()-lastYield>=16){await new Promise(r=>setTimeout(r,0));lastYield=performance.now()}
           }
+          compared++;
         }
-      }catch(e){if(e!==ABORT)throw e;aborted=true;break}
+      }catch(e){
+        if(e!==ABORT)throw e;
+        aborted=true;
+        if(!alive())return null;
+        // Never reward the first move just because its search ran first.
+        // Only use complete comparisons across the same set of positions.
+        if(compared*2<worlds.length)break;
+      }
+      const blend=.85*compared/worlds.length;
       for(let j=0;j<pool.length;j++){
+        round[j].length=compared;
         const c=pool[j],score=aggregate(c,round[j]);
-        c.score=score*.85+c.score*.15;
+        c.score=score*blend+c.score*(1-blend);
         c.mate=unique&&round[j][0]>90000;
       }
-      pool.sort(byScore);depth=d;
+      pool.sort(byScore);if(aborted)break;depth=d;
       if(pool.some(c=>c.mate)){pool=pool.filter(c=>c.mate);break}
       if(opening&&d>=(cfg.deep?5:3)||d>=3&&pool[0].score-pool[1].score>650)break;
     }
@@ -5259,9 +5327,9 @@ async function chooseCpuMove(view,level,history,alive){
 }
 document.addEventListener('visibilitychange',()=>{if(document.hidden){if(cpuWorker&&!cpuWorkerPending)cpuWorker.postMessage({kind:'stop'})}else startCpuPonder()});
 
-function cpuInfoScore(p){
+function cpuInfoScore(p,grave=cpuCemetery()){
   const k=cpuKnowledge(p),near=goalDistance('player',p.row,p.col),reach=inReachOf(p,'cpu');
-  const grave=cpuCemetery(),urgent=grave.count>=3&&grave.lead>=0;
+  const urgent=grave.count>=3&&grave.lead>=0;
   let score=(10-near)*7+(k.type?0:20)+(k.letter?0:10);
   if(reach)score+=urgent?78:22;
   if(near<=1)score+=165;
@@ -5282,22 +5350,63 @@ function cpuMaybePromote(){
   }
   if(candidates[0]&&candidates[0].score>0)return doPromote('cpu',candidates[0].p);return false;
 }
-function cpuMaybeInsight(){
-  if(S.turnFlags.insight||!promotedPieces('cpu').length)return false;
-  const pen=S.pieces.filter(p=>canPenetrate('cpu',p)).sort((a,b)=>cpuInfoScore(b)-cpuInfoScore(a));
-  const dis=S.pieces.filter(p=>canDiscern('cpu',p)).sort((a,b)=>cpuInfoScore(b)-cpuInfoScore(a));
-  if(S.cpuLevel===11&&pen[0]){
-    const grave=cpuCemetery(),p=pen[0],k=cpuKnowledge(p);
-    if(!S.turnFlags.moved&&!k.letter&&canDiscern('cpu',p)&&inReachOf(p,'cpu')&&
-       goalDistance('player',p.row,p.col)>1&&grave.count>=3&&grave.lead>=3)
-      return doDiscern('cpu',p);
-    const urgent=goalDistance('player',pen[0].row,pen[0].col)<=3||cemetery('player').length>=4;
-    if(urgent||!dis.length||!S.turnFlags.moved&&S.pieces.some(q=>q.owner==='cpu'&&!q.captured&&manhattan(q,pen[0])===1))
-      return doPenetrate('cpu',pen[0]);
-    if(dis.length)return doDiscern('cpu',dis[0]);
+// Price the extra information from Penetrate over a free Discern. Use the
+// searcher's complete set of compatible deals, never a sampled identity.
+// A known letter may still admit both types. Even an unknown letter can
+// determine the type by itself when its counterpart is already public.
+function cpuInsightChoice(){
+  if(S.turnFlags.insight)return null;
+  const eyes=promotedPieces('cpu');
+  if(!eyes.length)return null;
+  const targets=S.pieces.filter(p=>canDiscern('cpu',p)||canPenetrate('cpu',p));
+  if(!targets.length)return null;
+  const view=cpuObservation(),belief=CPUBrain.infer(view),grave=cpuCemetery();
+  const before=!S.turnFlags.moved,exposed=eyes.some(a=>inReachOf(a,'player'));
+  const lastAngel=cemetery('player').filter(p=>p.type==='angel').length===4;
+  let read=null,spend=null;
+  for(const p of targets){
+    const dist=goalDistance('player',p.row,p.col),reach=inReachOf(p,'cpu');
+    const prob=belief.prob[belief.index[S.pieces.indexOf(p)]];
+    let letters=0,extra=0,decisive=false;
+    for(let l=0;l<LETTERS.length;l++){
+      const angel=prob[l],devil=prob[l+5];
+      if(angel||devil)letters++;
+      if(!angel||!devil)continue;
+      extra+=2*Math.min(angel,devil);
+      // For this SAME letter, would capturing a Devil lose by DEATH,
+      // while capturing an Angel would not? Taking the last Angel wins.
+      const complete=grave.count+(grave.letters.has(LETTERS[l])?0:1)===5;
+      if(lastAngel||(complete&&grave.lead+1>0&&grave.lead-1<=0))decisive=true;
+    }
+    const fresh=letters>1&&canDiscern('cpu',p);
+    const score=cpuInfoScore(p,grave);
+    if(fresh&&(!read||score>read.score))read={p,score};
+    if(!extra||!canPenetrate('cpu',p))continue;
+
+    // A second look is only worth the single use when it can change a
+    // decision right now. Mere adjacency, a busy cemetery, or the absence
+    // of other targets never qualifies a previously discerned piece.
+    const gate=before&&dist===1;
+    const capture=before&&reach&&decisive;
+    const critical=gate||capture;
+    if(!critical){
+      if(!fresh)continue;
+      // If either type can give away DEATH, check the letter first.
+      if(grave.count>=3&&grave.lead>=2&&dist>1&&reach)continue;
+      const intercept=before&&(dist<=2||(dist===3&&reach));
+      if(!intercept&&!exposed)continue;
+    }
+    const value=score+extra*30+(gate?1000:capture?600:0);
+    if(!spend||value>spend.score)spend={p,score:value,critical};
   }
-  if(pen[0]&&(goalDistance('player',pen[0].row,pen[0].col)<=4||!dis.length||S.pieces.some(q=>q.owner==='cpu'&&!q.captured&&manhattan(q,pen[0])===1)))return doPenetrate('cpu',pen[0]);
-  if(dis[0])return doDiscern('cpu',dis[0]);return false;
+  if(spend&&(spend.critical||!read||spend.score>=read.score))return {kind:'penetrate',p:spend.p};
+  if(read)return {kind:'discern',p:read.p};
+  return null;
+}
+function cpuMaybeInsight(){
+  const choice=cpuInsightChoice();
+  if(!choice)return false;
+  return choice.kind==='penetrate'?doPenetrate('cpu',choice.p):doDiscern('cpu',choice.p);
 }
 let activeCpuGame=null;
 async function cpuTurn(){
